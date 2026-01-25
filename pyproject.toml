@@ -1,0 +1,89 @@
+[project]
+name = "quant-agent"
+version = "0.1.0"
+description = "한국 주식 시장 퀀트 투자 AI Agent Application"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Quant Agent Team" }]
+
+dependencies = [
+    # Core
+    "pydantic>=2.0",
+    "pydantic-settings>=2.0",
+
+    # Data Collection
+    "pykrx>=1.0",
+    "finance-datareader>=0.9",
+    "requests>=2.31",
+
+    # AI/LLM
+    "langgraph>=0.2",
+    "langchain-core>=0.3",
+
+    # Analysis
+    "pandas>=2.0",
+    "numpy>=1.24",
+    "ta>=0.10",
+
+    # Backtesting
+    "backtrader>=1.9",
+
+    # Visualization
+    "plotly>=5.0",
+    "streamlit>=1.30",
+
+    # Async & Scheduling
+    "httpx>=0.25",
+    "apscheduler>=3.10",
+
+    # Database
+    "sqlalchemy>=2.0",
+
+    # Utilities
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+openai = ["langchain-openai>=0.2"]
+anthropic = ["langchain-anthropic>=0.2"]
+google = ["langchain-google-genai>=2.0"]
+all-llm = [
+    "langchain-openai>=0.2",
+    "langchain-anthropic>=0.2",
+    "langchain-google-genai>=2.0",
+]
+dev = [
+    "pytest>=7.0",
+    "pytest-asyncio>=0.21",
+    "pytest-cov>=4.0",
+    "ruff>=0.1",
+    "mypy>=1.0",
+]
+
+[project.scripts]
+quant-agent = "src.ui.dashboard:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "W", "UP"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
