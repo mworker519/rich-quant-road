@@ -14,7 +14,6 @@ from src.agents.fundamental_agent import FundamentalAgent, FundamentalSignal
 from src.agents.risk_agent import RiskAgent, RiskSignal
 from src.agents.sentiment_agent import SentimentAgent, SentimentSignal
 from src.agents.technical_agent import TechnicalAgent, TechnicalSignal
-from src.llm import create_llm
 
 
 class AnalysisState(TypedDict):
@@ -57,6 +56,17 @@ class SupervisorAgent:
         self.use_llm = use_llm
         self._llm = None
         self._graph = self._build_graph()
+
+    def _get_llm(self) -> Any:
+        """LLM 프로바이더 인스턴스 반환 (lazy loading)"""
+        if self._llm is None and self.use_llm:
+            try:
+                from src.llm import create_llm
+                self._llm = create_llm()
+            except Exception as e:
+                print(f"LLM 초기화 실패: {e}")
+                self._llm = None
+        return self._llm
 
     def _build_graph(self) -> StateGraph:
         """LangGraph 워크플로우 구성"""
@@ -158,6 +168,9 @@ class SupervisorAgent:
         stop_loss = risk.stop_loss.get("fixed_stop", 0) if risk else 0
         take_profit = risk.stop_loss.get("take_profit_1", 0) if risk else 0
         
+        # LLM 기반 투자 의견 생성
+        summary = await self._generate_llm_summary(state, action, final_score, reasons)
+        
         state["final_decision"] = {
             "ticker": state["ticker"],
             "action": action,
@@ -165,11 +178,89 @@ class SupervisorAgent:
             "target_weight": target_weight,
             "stop_loss": stop_loss,
             "take_profit": take_profit,
-            "summary": f"{state['ticker']}: {action} (점수: {final_score:.1f})",
+            "summary": summary,
             "reasons": reasons,
             "analyzed_at": datetime.now().isoformat(),
         }
         return state
+
+    async def _generate_llm_summary(
+        self, 
+        state: AnalysisState, 
+        action: str, 
+        score: float, 
+        reasons: list[str]
+    ) -> str:
+        """LLM을 사용하여 투자 의견 요약을 생성합니다."""
+        # 기본 요약 (LLM 미사용 시)
+        default_summary = f"{state['ticker']}: {action} (점수: {score:.1f})"
+        
+        if not self.use_llm:
+            return default_summary
+        
+        llm = self._get_llm()
+        if llm is None:
+            return default_summary
+        
+        try:
+            # 분석 정보 수집
+            analysis_info = []
+            
+            if state.get("technical"):
+                tech = state["technical"]
+                analysis_info.append(
+                    f"- 기술적 분석: {tech.signal} (점수: {tech.score:.1f})"
+                )
+            
+            if state.get("fundamental"):
+                fund = state["fundamental"]
+                analysis_info.append(
+                    f"- 펀더멘털 분석: {fund.signal} (점수: {fund.score:.1f})"
+                )
+                if fund.valuation:
+                    analysis_info.append(
+                        f"  - PER: {fund.valuation.get('per', 'N/A')}, "
+                        f"PBR: {fund.valuation.get('pbr', 'N/A')}"
+                    )
+            
+            if state.get("risk"):
+                risk = state["risk"]
+                analysis_info.append(
+                    f"- 리스크 분석: {risk.risk_level} (점수: {risk.risk_score:.1f})"
+                )
+                if risk.volatility:
+                    analysis_info.append(
+                        f"  - 연간 변동성: {risk.volatility.get('annual_volatility', 0)*100:.1f}%"
+                    )
+            
+            if state.get("sentiment"):
+                sent = state["sentiment"]
+                analysis_info.append(
+                    f"- 센티먼트 분석: {sent.overall_sentiment} (점수: {sent.score:.1f})"
+                )
+            
+            prompt = f"""다음은 한국 주식 종목 {state['ticker']}에 대한 퀀트 분석 결과입니다.
+
+분석 결과:
+{chr(10).join(analysis_info)}
+
+주요 판단 근거:
+{chr(10).join([f'- {r}' for r in reasons[:5]])}
+
+종합 점수: {score:.1f}
+추천 액션: {action}
+
+위 분석 결과를 바탕으로, 투자자에게 도움이 되는 간결하고 명확한 투자 의견을 한국어로 2-3문장으로 작성해주세요. 
+구체적인 수치를 포함하고, 투자 시 주의할 점도 언급해주세요."""
+
+            from src.llm.base import Message
+            response = await llm.chat([Message(role="user", content=prompt)])
+            
+            return response.content
+            
+        except Exception as e:
+            print(f"LLM 요약 생성 실패: {e}")
+            return default_summary
 
     async def analyze(self, ticker: str) -> InvestmentDecision:
         """종목 분석 실행"""
@@ -203,7 +294,7 @@ class SupervisorAgent:
         return [await self.analyze(t) for t in tickers]
 
 
-async def run_analysis(ticker: str) -> InvestmentDecision:
+async def run_analysis(ticker: str, use_llm: bool = False) -> InvestmentDecision:
     """단일 종목 분석 헬퍼"""
-    agent = SupervisorAgent()
+    agent = SupervisorAgent(use_llm=use_llm)
     return await agent.analyze(ticker)
