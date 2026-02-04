@@ -3,6 +3,7 @@
 
 뉴스 헤드라인과 공시 정보를 수집합니다.
 """
+from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta
@@ -91,27 +92,47 @@ class NewsCollector:
         """
         client = await self._get_client()
 
-        # 네이버 금융 뉴스 페이지
-        url = f"https://finance.naver.com/item/news.naver?code={ticker}"
+        # 네이버 금융 뉴스 페이지 (iframe 소스 URL 직접 접근)
+        url = f"https://finance.naver.com/item/news_news.naver?code={ticker}"
+        # Referer 헤더가 필요함 - 없으면 빈 결과 반환됨
+        referer = f"https://finance.naver.com/item/news.naver?code={ticker}"
 
         try:
-            response = await client.get(url)
+            response = await client.get(url, headers={"Referer": referer})
             response.raise_for_status()
             html = response.text
 
             # 간단한 파싱 (실제로는 BeautifulSoup 사용 권장)
             news_items = []
 
-            # 뉴스 제목 패턴
-            pattern = r'<a href="(/item/news_read\.naver\?[^"]+)"[^>]*title="([^"]+)"'
+            # 뉴스 제목 패턴 (table.type5 내의 a.tit 링크)
+            # 패턴: <a href="..." class="tit" ...>제목</a>
+            pattern = r'<a[^>]*href="([^"]*)"[^>]*class="tit"[^>]*>([^<]+)</a>'
             matches = re.findall(pattern, html)
+            
+            # 대체 패턴: title 속성 사용하는 경우
+            if not matches:
+                pattern = r'<a href="(/item/news_read\.naver\?[^"]+)"[^>]*title="([^"]+)"'
+                matches = re.findall(pattern, html)
 
             for match in matches[:limit]:
                 news_url, title = match
+                title = title.strip()
+                if not title or len(title) < 3:
+                    continue
+                    
+                # URL이 상대 경로인 경우 절대 경로로 변환
+                if news_url.startswith('/'):
+                    full_url = f"https://finance.naver.com{news_url}"
+                elif news_url.startswith('http'):
+                    full_url = news_url
+                else:
+                    full_url = f"https://finance.naver.com/{news_url}"
+                    
                 news_items.append(NewsItem(
                     title=title,
                     source="네이버금융",
-                    url=f"https://finance.naver.com{news_url}",
+                    url=full_url,
                 ))
 
             return news_items
@@ -176,46 +197,63 @@ class NewsCollector:
 
         Note:
             DART API 연동 시 더 상세한 정보를 얻을 수 있습니다.
-            현재는 KRX 공시를 통한 기본 정보만 제공합니다.
+            현재는 네이버 금융 공시를 통해 기본 정보를 제공합니다.
 
         Args:
-            date: 기준일 (기본값: 오늘)
-            ticker: 특정 종목 필터 (None이면 전체)
+            date: 기준일 (기본값: 오늘, 현재 사용 안함)
+            ticker: 종목 코드 (필수, None이면 빈 리스트 반환)
 
         Returns:
             list[DisclosureItem]: 공시 목록
         """
-        if date is None:
-            date = datetime.now().strftime("%Y%m%d")
-        else:
-            date = date.replace("-", "")
-
+        if ticker is None:
+            return []
+            
         client = await self._get_client()
 
-        # KIND 공시 정보
-        url = "https://kind.krx.co.kr/disclosure/todaydisclosure.do"
-        params = {
-            "method": "searchTodayDisclosureSub",
-            "currentPageSize": "100",
-            "pageIndex": "1",
-            "orderMode": "0",
-            "orderStat": "D",
-            "marketType": "",
-            "searchCodeType": "",
-            "searchCorpName": ticker or "",
-            "repIsuSrtCd": "",
-        }
+        # 네이버 금융 공시 정보 (iframe 소스 URL)
+        url = f"https://finance.naver.com/item/news_notice.naver?code={ticker}"
+        referer = f"https://finance.naver.com/item/news.naver?code={ticker}"
 
         try:
-            response = await client.get(url, params=params)
+            response = await client.get(url, headers={"Referer": referer})
             response.raise_for_status()
+            html = response.text
 
-            # KIND는 JSON 형식으로 응답
-            # 실제 구현 시 응답 형식에 맞게 파싱 필요
             disclosures = []
 
-            # Placeholder - 실제 파싱 로직 필요
-            # 현재는 빈 리스트 반환
+            # table.type5에서 공시 정보 추출
+            # 패턴: <a href="...">공시제목</a>
+            # 구조: td.tit > a (제목/링크), td (정보제공), td (날짜)
+            pattern = r'<td[^>]*class="tit"[^>]*>\s*<a[^>]*href="([^"]*)"[^>]*>([^<]+)</a>'
+            matches = re.findall(pattern, html)
+            
+            # 대체 패턴
+            if not matches:
+                pattern = r'<a[^>]*href="(/item/news_notice_read\.naver\?[^"]*)"[^>]*>([^<]+)</a>'
+                matches = re.findall(pattern, html)
+
+            for match in matches[:20]:  # 최대 20개
+                notice_url, title = match
+                title = title.strip()
+                if not title or len(title) < 3:
+                    continue
+                    
+                # URL 정규화
+                if notice_url.startswith('/'):
+                    full_url = f"https://finance.naver.com{notice_url}"
+                else:
+                    full_url = notice_url
+                    
+                disclosures.append(DisclosureItem(
+                    ticker=ticker,
+                    company_name=ticker,  # 종목명은 ticker로 대체
+                    title=title,
+                    disclosed_at=datetime.now(),
+                    report_type="공시",
+                    url=full_url,
+                ))
+
             return disclosures
 
         except Exception as e:
@@ -241,19 +279,71 @@ class NewsCollector:
 
         # 네이버 금융 외국인/기관 매매 동향
         url = f"https://finance.naver.com/item/frgn.naver?code={ticker}"
+        # Referer 헤더 필요 - 없으면 빈 페이지 반환
+        referer = f"https://finance.naver.com/item/main.naver?code={ticker}"
 
         try:
-            response = await client.get(url)
+            response = await client.get(url, headers={"Referer": referer})
             response.raise_for_status()
             html = response.text
 
-            # 간단한 분석 결과 반환
-            # 실제로는 상세 파싱 필요
+            # table.type2에서 데이터 추출 (두 번째 테이블)
+            # 컬럼: 날짜(0), 종가(1), 전일비(2), 등락률(3), 거래량(4), 기관(5), 외국인(6), 보유주(7), 보유율(8)
+            foreign_total = 0
+            institution_total = 0
+            days_parsed = 0
+            
+            # 날짜가 포함된 행에서 숫자 추출
+            # 패턴: YYYY.MM.DD 날짜 뒤에 여러 숫자들
+            date_row_pattern = r'<tr[^>]*>.*?(\d{4}\.\d{2}\.\d{2}).*?</tr>'
+            date_rows = re.findall(date_row_pattern, html, re.DOTALL)
+            
+            # 각 행의 td 내 숫자들 추출 (span 태그 내 숫자)
+            # span 내 숫자들: 종가, 전일비, 거래량, 기관, 외국인 등
+            num_pattern = r'<span[^>]*>([+-]?[\d,]+)</span>'
+            
+            # 전체 테이블 데이터를 행별로 파싱
+            # type2 테이블 내의 tr 찾기
+            table_match = re.search(r'<table[^>]*class="[^"]*type2[^"]*"[^>]*>(.*?)</table>', html, re.DOTALL)
+            if table_match:
+                table_html = table_match.group(1)
+                # 두 번째 type2 테이블 찾기 (첫 번째는 증권사 테이블)
+                tables = re.findall(r'<table[^>]*class="[^"]*type2[^"]*"[^>]*>(.*?)</table>', html, re.DOTALL)
+                if len(tables) >= 2:
+                    table_html = tables[1]
+                
+                # 각 행 처리
+                rows = re.findall(r'<tr[^>]*>(.*?)</tr>', table_html, re.DOTALL)
+                for row in rows:
+                    # 날짜가 있는 행만 처리
+                    if not re.search(r'\d{4}\.\d{2}\.\d{2}', row):
+                        continue
+                    
+                    if days_parsed >= days:
+                        break
+                    
+                    # span 태그 내 모든 숫자 추출
+                    numbers = re.findall(num_pattern, row)
+                    if len(numbers) >= 4:
+                        try:
+                            # 인덱스 2: 기관 순매매량, 인덱스 3: 외국인 순매매량
+                            inst_val = numbers[2].replace(',', '').replace('+', '')
+                            frgn_val = numbers[3].replace(',', '').replace('+', '')
+                            
+                            if inst_val and inst_val != '-':
+                                institution_total += int(inst_val)
+                            if frgn_val and frgn_val != '-':
+                                foreign_total += int(frgn_val)
+                            
+                            days_parsed += 1
+                        except (ValueError, IndexError):
+                            continue
+
             return {
                 "ticker": ticker,
-                "foreign_net_buy": 0,  # 외국인 순매수
-                "institution_net_buy": 0,  # 기관 순매수
-                "days_analyzed": days,
+                "foreign_net_buy": foreign_total,
+                "institution_net_buy": institution_total,
+                "days_analyzed": days_parsed if days_parsed > 0 else days,
             }
 
         except Exception as e:
